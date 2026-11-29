@@ -105,9 +105,8 @@ class VMRunState:
             raise ValueError(f"invalid fix_data for {run_id}")
         return len(data)
 
-    def activate(self, run_id: str, *, fresh: bool,
-                 unsafe_owner_ids: frozenset[str] = frozenset()) -> str:
-        """Save the current run, then restore the requested run's target state."""
+    def activate(self, run_id: str, *, fresh: bool) -> str:
+        """Restore the requested run without changing the previous run's checkpoint."""
         state = self._load(run_id, fresh)
         if state.get("phase") == "switching":
             pending = state["next_run_id"]
@@ -122,17 +121,6 @@ class VMRunState:
         snapshot, _checkpoint = target.checkpoint()
         if fresh:
             snapshot = target.baseline
-        elif (snapshot == target.baseline and self._ledger_count(run_id)
-              and run_id not in unsafe_owner_ids):
-            raise ValueError(f"run {run_id} has finalized fixes but no saved VM snapshot")
-        owner = state.get("active_run_id")
-        if owner:
-            if self._run_config(owner) is None:
-                raise ValueError(f"current VM owner has no matching v7 run: {owner}")
-            if owner not in unsafe_owner_ids:
-                current = self.handler(owner)
-                old, _checkpoint = current.checkpoint()
-                current.replace_latest(old, self._ledger_count(owner))
         state.update(phase="switching", next_run_id=run_id, next_snapshot=snapshot)
         self._save(state)
         target.revert(snapshot)
@@ -141,3 +129,14 @@ class VMRunState:
         state.pop("next_snapshot", None)
         self._save(state)
         return snapshot
+
+    def update_snapshot(self, run_id: str) -> str:
+        """Replace only this run's checkpoint with the current VM state."""
+        if self._run_config(run_id) is None:
+            raise ValueError(f"no matching v7 run: {run_id}")
+        state = self._load(run_id, False)
+        if state.get("phase") != "active" or state.get("active_run_id") != run_id:
+            raise ValueError("this run is not the VM's current run")
+        target = self.handler(run_id)
+        old, _ = target.checkpoint()
+        return target.replace_latest(old, self._ledger_count(run_id))

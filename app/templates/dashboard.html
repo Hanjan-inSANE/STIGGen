@@ -32,6 +32,7 @@
 </style>
 <h2>{{ run['product_name'] }} · {{ run['srg_file'] }}</h2>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if snapshot_updated %}<p class="startup">{{ L.snapshot_updated }}</p>{% endif %}
 <div class="run-actions">
   {% if run['status'] == 'RUNNING' or startup_active %}
   <form id="pause-form" method="post" action="/run/{{ run['run_id'] }}/pause" style="display:inline"><button class="danger">{{ L.pause }}</button></form>
@@ -47,6 +48,11 @@
   {% if workflow_version in ('6', '7') %}<a href="/run/{{ run['run_id'] }}/download/fix_data.json"><button type="button" class="secondary">Download fix_data JSON</button></a><a href="/run/{{ run['run_id'] }}/download/fix_data.sh"><button type="button" class="secondary">Download Fix script</button></a>{% endif %}
   <a href="/run/{{ run['run_id'] }}/download/export.md"><button type="button" class="secondary">{{ L.download_md }}</button></a>
   <a href="/run/{{ run['run_id'] }}/download/export.json"><button type="button" class="secondary">{{ L.download_json }}</button></a>
+  {% if workflow_version == '7' and not run['archived'] %}
+  <form method="post" action="/run/{{ run['run_id'] }}/snapshot/update" style="display:inline" onsubmit="const button=this.querySelector('button'); button.disabled=true; button.textContent={{ L.updating_snapshot | tojson }};">
+    <button type="submit" class="secondary" {% if not can_update_snapshot %}disabled title="{{ L.snapshot_pause_first }}"{% endif %}>{{ L.update_snapshot }}</button>
+  </form>
+  {% endif %}
   {% if run['status'] != 'RUNNING' %}
   <form method="post" action="/run/{{ run['run_id'] }}/delete" style="display:inline" onsubmit="return confirm({{ L.confirm.delete_run | tojson }});">
     <button class="danger">{{ L.delete_run }}</button>

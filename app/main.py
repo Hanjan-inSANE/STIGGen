@@ -9,6 +9,7 @@ import json
 import logging
 import pathlib
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -95,7 +96,9 @@ LABELS: dict = {
            "connected": "Connected", "downloaded": "downloaded", "not_downloaded": "not downloaded", "unavailable": "unavailable", "start": "Start run", "runs": "Existing runs", "status": "Status", "total_rules": "Rules", "dashboard": "Dashboard",
            "delete": "Delete", "pending": "Pending approvals", "rules": "SRG rule processing status", "candidates": "Stages", "sm": "Skill Manager",
            "connection": "Target connection", "pause": "Pause", "resume": "Resume", "download_xccdf": "Download XCCDF", "download_md": "Download Dashboard md",
-           "download_json": "Download Dashboard json", "delete_run": "Delete run", "approve": "Approve", "deny": "Deny", "reason": "Reason",
+           "download_json": "Download Dashboard json", "update_snapshot": "Update snapshot", "updating_snapshot": "Updating snapshot...",
+           "snapshot_updated": "Snapshot updated.", "snapshot_pause_first": "Pause or complete this run to update its snapshot.",
+           "delete_run": "Delete run", "approve": "Approve", "deny": "Deny", "reason": "Reason",
            "edit": "Finalize with edits", "command_request": "Command execution approval", "finalize_request": "Rule finalization", "handled": "Already handled",
            "back": "Back to dashboard", "none": "None", "select_all": "Select all", "clear_all": "Clear all", "run_selected": "Run selected rules",
            "auto_warning": "Approving automatically", "auto_cmd": "commands run on the target", "auto_fin": "rule finalizations", "rule_id": "Rule identifier",
@@ -135,7 +138,9 @@ LABELS: dict = {
            "connected": "접속됨", "downloaded": "내려받음", "not_downloaded": "내려받지 않음", "unavailable": "쓸 수 없음", "start": "run 시작", "runs": "run 목록", "status": "상태", "total_rules": "rule 수", "dashboard": "대시보드",
            "delete": "삭제", "pending": "대기 중인 승인", "rules": "SRG rule 처리 상태", "candidates": "단계", "sm": "Skill Manager",
            "connection": "대상 연결", "pause": "중단", "resume": "재개", "download_xccdf": "XCCDF 다운로드", "download_md": "Dashboard md 다운로드",
-           "download_json": "Dashboard json 다운로드", "delete_run": "run 삭제", "approve": "승인", "deny": "거부", "reason": "사유",
+           "download_json": "Dashboard json 다운로드", "update_snapshot": "스냅샷 업데이트", "updating_snapshot": "스냅샷 저장 중...",
+           "snapshot_updated": "스냅샷을 업데이트했습니다.", "snapshot_pause_first": "run을 중단하거나 완료한 뒤 스냅샷을 업데이트하세요.",
+           "delete_run": "run 삭제", "approve": "승인", "deny": "거부", "reason": "사유",
            "edit": "수정해 확정", "command_request": "명령 실행 승인", "finalize_request": "rule 확정", "handled": "처리된 요청",
            "back": "대시보드로", "none": "없음", "select_all": "모두 선택", "clear_all": "모두 해제", "run_selected": "선택한 rule 실행",
            "auto_warning": "자동 승인 중", "auto_cmd": "대상 시스템 명령", "auto_fin": "rule 확정", "rule_id": "rule 식별자",
@@ -480,10 +485,12 @@ def create_app(admin: Admin, workflow_version: str = "7") -> FastAPI:
         return {"ok": True, "selected": n}
 
     @app.get("/run/{run_id}", response_class=HTMLResponse)
-    async def dashboard(request: Request, run_id: str, error: str | None = None, activity_page: int = 0):
+    async def dashboard(request: Request, run_id: str, error: str | None = None,
+                        snapshot_updated: bool = False, activity_page: int = 0):
         """ADM-07/10: Dashboard."""
         lang = run_lang(run_id)
         return page(request, "dashboard.html", lang, run=admin.run_row(run_id), error=error,
+                    snapshot_updated=snapshot_updated,
                     workflow_version=admin.context(run_id).config.workflow_version,
                     **(await _fragment(run_id, activity_page)))
 
@@ -512,7 +519,10 @@ def create_app(admin: Admin, workflow_version: str = "7") -> FastAPI:
                 "always_approve": ctx.queue.always_approve, "always_finalize": ctx.queue.always_finalize,
                 "srg_of": admin.srg_ids(run_id), "startup_active": ctx.startup is not None, "can_select": row["status"] is None and ctx.startup is None, "needs_secrets": ctx.needs_secrets, "embedding_db": admin.embedding_db(run_id), "running": row["status"] == "RUNNING", "has_queued": admin.has_queued(run_id),
                 "incidents": admin.incidents(run_id, open_only=True), "past_incidents": admin.incidents(run_id),
-                "d5": ctx.config.d5_concurrent_rules}
+                "d5": ctx.config.d5_concurrent_rules,
+                "can_update_snapshot": (ctx.config.workflow_version == "7" and
+                                        row["status"] in ("PAUSED", "COMPLETED") and
+                                        ctx.startup is None and not row["archived"])}
 
     @app.get("/run/{run_id}/fragment", response_class=HTMLResponse)
     async def fragment(request: Request, run_id: str, activity_page: int = 0):
@@ -609,6 +619,16 @@ def create_app(admin: Admin, workflow_version: str = "7") -> FastAPI:
         except RunStateError as exc:
             raise HTTPException(409, str(exc)) from exc
         return RedirectResponse(f"/run/{run_id}", status_code=303)
+
+    @app.post("/run/{run_id}/snapshot/update")
+    async def update_snapshot(run_id: str):
+        """Explicitly replace this v7 run's snapshot of the current target."""
+        try:
+            await admin.update_snapshot(run_id)
+        except Exception as exc:  # VMware errors must be visible in the dashboard.
+            log.exception("snapshot update failed for %s", run_id)
+            return RedirectResponse(f"/run/{run_id}?error={quote(str(exc), safe='')}", status_code=303)
+        return RedirectResponse(f"/run/{run_id}?snapshot_updated=true", status_code=303)
 
     @app.post("/run/{run_id}/resume")
     async def resume(request: Request, run_id: str):

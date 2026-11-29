@@ -981,23 +981,18 @@ class Admin:
         return await self.context(run_id).startup_task
 
     async def _activate_v7_target(self, ctx: RunContext, *, fresh: bool) -> None:
-        """Save the previous run's VM, then load this run's baseline or latest."""
+        """Load this run's baseline or latest without saving the previous run."""
         if ctx.config.workflow_version != "7":
             ctx.vm_restored = False
             return
         from app.components.vm_run_state import VMRunState
-        # An interrupted Fix can leave the VM partly changed. Keep its last
-        # known-good snapshot; its own resume path will replay finalized fixes.
-        unsafe_owners = frozenset(row["run_id"] for row in self._rows(
-            "SELECT run_id FROM run WHERE status='PAUSED' AND archived=0")
-            if self._pending_v7_recovery(row["run_id"]) is not None)
-        ctx.set_startup("target")
+        ctx.set_startup("restoring")
         key = str(pathlib.Path(ctx.config.vmx_path).resolve()).casefold()
         lock = self._vm_switch_locks.setdefault(key, asyncio.Lock())
         async with lock:
             switch = asyncio.create_task(asyncio.to_thread(
                 VMRunState(self.runs_root, ctx.config).activate, ctx.run_id,
-                fresh=fresh, unsafe_owner_ids=unsafe_owners))
+                fresh=fresh))
             try:
                 restored = await asyncio.shield(switch)
             except asyncio.CancelledError:
@@ -1223,6 +1218,32 @@ class Admin:
         if ctx.paused and ctx.startup is None:
             return
         await self._stop(ctx, "paused")
+
+    async def update_snapshot(self, run_id: str) -> str:
+        """Save the selected v7 run's stable target state on explicit request."""
+        from app.components.vm_run_state import VMRunState
+
+        ctx = self.context(run_id)
+        if ctx.config.workflow_version != "7":
+            raise RunStateError("snapshot updates require workflow v7")
+        key = str(pathlib.Path(ctx.config.vmx_path).resolve()).casefold()
+        lock = self._vm_switch_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            row = self._not_running(run_id)
+            if row["status"] not in ("PAUSED", "COMPLETED") or ctx.startup is not None:
+                raise RunStateError("pause or complete this run before updating its snapshot")
+            if self._pending_v7_recovery(run_id) is not None:
+                raise RunStateError("resume target recovery before updating its snapshot")
+            if self._rows("SELECT 1 FROM rule_item WHERE run_id=? AND status='OPEN' "
+                          "AND active_stage='executing_fix' LIMIT 1", (run_id,)):
+                raise RunStateError("a Fix was interrupted; resume this run before updating its snapshot")
+            update = asyncio.create_task(asyncio.to_thread(
+                VMRunState(self.runs_root, ctx.config).update_snapshot, run_id))
+            try:
+                return await asyncio.shield(update)
+            except asyncio.CancelledError:
+                await update
+                raise
 
     async def resume_run(self, run_id: str, cfg: RunConfig | None = None) -> dict:
         """ADM-09: Resume pending work; restart interrupted source rules in fresh sessions."""

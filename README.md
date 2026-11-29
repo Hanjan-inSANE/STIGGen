@@ -29,7 +29,7 @@ The repository includes an empty `assets/library` folder as a placeholder. Suppl
 
 ## Run and recovery behavior
 
-STIGer processes one SRG at a time. A new run saves the current run's VM state in a run-specific `latest` snapshot, then restores `noncompliant` before beginning. Resuming an earlier run loads that run's `latest` snapshot and reapplies finalized Fixes recorded after it. If SSH fails during a Fix, recovery uses the last known-good snapshot and replays finalized Fixes; it does not save the interrupted VM state as a new checkpoint.
+STIGer processes one SRG at a time. A new run restores `noncompliant` before beginning. To save the current run's VM state, pause or complete the run and click **Update snapshot** beside **Download Dashboard json**. This replaces that run's previous `latest` snapshot. Resuming an earlier run loads its saved snapshot, or `noncompliant` if none exists, and reapplies finalized Fixes recorded after that point. If SSH fails during a Fix, recovery uses the last known-good snapshot and replays finalized Fixes; it does not save the interrupted VM state as a new checkpoint.
 
 Run records, exports, and generated scripts are written under `runs/` and are ignored by Git. Back up that directory separately if you need to preserve an experiment. Each saved run can retain its own VMware snapshot, so check available disk space before creating many runs.
 

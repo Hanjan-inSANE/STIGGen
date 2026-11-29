@@ -1,0 +1,165 @@
+{# ADM-07: Rule progress, candidate generation/approval/finalization counts, Skill Manager status/current versions, target connection. ADM-06: Pending approvals.
+   ADM-03: Rule selection before startup. ADM-10(b)(d): Regenerate/remove icons unless RUNNING; hover rule rows for original SRG text. #}
+{% macro icon_retry() -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/>
+</svg>
+{%- endmacro %}
+{% macro icon_trash() -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M4 7h16M10 7V5h4v2M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>
+</svg>
+{%- endmacro %}
+<div id="dash" data-run-status="{{ run['status'] or '' }}">
+  {% set p = status.rules %}{% set c = status.candidates %}
+  <div class="run-progress" id="rule-outcomes">
+    <span class="status {{ run['status'] }}">{{ run['status'] or '-' }}</span>
+    <span class="status DONE">DONE {{ p.by_status.get('DONE', 0) }}</span> ·
+    <span class="status FAILED">FAILED {{ p.by_status.get('FAILED', 0) }}</span>
+    <span class="progress-total">/ {{ p.total }} {{ L.total_rules }}</span>
+    {% if run['status'] == 'COMPLETED' and not c.finalized and p.by_status.get('FAILED', 0) %}
+    · <strong style="color:var(--bad)">{{ L.no_finalized }}</strong>
+    {% endif %}
+  </div>
+  <div class="bar">
+    {% set pct = (100 * p.terminal / p.total) if p.total else 0 %}
+    <div style="width: {{ '%.1f' % pct }}%">{{ '%.0f' % pct }}%</div>
+  </div>
+  {# ADM-01/07/09: Saved run models remain visible when paused and after process restart. #}
+  <table id="run-models">
+    <tr><th>{{ L.llm }}</th><th>{{ L.provider }}</th><th>{{ L.model }}</th></tr>
+    {% for agent, config in run_models.items() %}
+    <tr><td>{{ {'generator': 'Generator', 'verifier': 'Verifier', 'skill_manager': 'Skill Manager'}[agent] }}</td>
+      <td>{{ config.provider or '-' }}</td><td><code>{{ config.model or '-' }}</code></td></tr>
+    {% endfor %}
+  </table>
+  <p class="token-usage"><strong>{{ L.token_usage }}</strong> · {{ L.token_input }} {{ '{:,}'.format(status.tokens.input_tokens) }} ·
+    {{ L.token_output }} {{ '{:,}'.format(status.tokens.output_tokens) }} ·
+    {{ L.token_cached }} {{ '{:,}'.format(status.tokens.cached_input_tokens) }}
+    {% if status.tokens.unreported_calls %} · {{ L.token_unknown }} {{ status.tokens.unreported_calls }}{% endif %}
+  </p>
+  <p>
+    {{ L.sm }}: {% if status.sm %}<span class="status">{{ status.sm.state }}</span>
+      search {{ status.sm.versions.search }} ·
+      skills {% for a, v in status.sm.versions.skills.items() %}{{ a }} {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}
+    {% else %}-{% endif %}
+    &nbsp;|&nbsp; {{ L.connection }}:
+    {% if status.target is none %}-{% elif status.target.connected %}<span class="dot done"></span>{% else %}<span class="dot failed"></span>{% endif %}
+  </p>
+  {# ADM-07 (revision 31): Show embedding DB name/path so another run can reuse it. #}
+  <section class="embedding-db" aria-label="{{ L.embedding_db }}">
+    <strong>{{ L.embedding_db }}</strong>
+    {% if embedding_db %}
+    <dl class="embedding-meta">
+      <div><dt>{{ L.db_name }}</dt><dd><code>{{ embedding_db.name }}</code></dd></div>
+      <div><dt>{{ L.db_path }}</dt><dd><code>{{ embedding_db.path }}</code></dd></div>
+      <div><dt>{{ L.model }}</dt><dd>{{ embedding_db.model }}</dd></div>
+      <div><dt>{{ L.chunks }}</dt><dd>{{ '{:,}'.format(embedding_db.chunks or 0) }}</dd></div>
+      <div><dt>{{ L.built }}</dt><dd>{{ embedding_db.built_at[:16] | replace('T', ' ') }}</dd></div>
+    </dl>
+    {% else %}<p>{{ L.db_none }}</p>{% endif %}
+  </section>
+
+  {% include '_agent_activity.html' %}
+  <h2>{{ L.pending }} · {{ pending | length }}</h2>
+  {% if pending %}
+  <table>
+    <tr><th>ID</th><th>{{ L.kind }}</th><th>{{ L.where }}</th><th>{{ L.created }}</th><th></th></tr>
+    {% for a in pending %}
+    <tr><td>{{ a['approval_id'] }}</td>
+        <td>{{ L.command_request if a['kind'] == 'COMMAND' else L.finalize_request }}</td>
+        <td>{{ srg_of.get(a['rule_id'], '-') if a['rule_id'] else '-' }}{% if a['candidate_id'] %} · #{{ a['candidate_id'] | cand_no }}{% endif %}</td>
+        <td>{{ a['created_at'] }}</td>
+        <td><a href="/approval/{{ a['approval_id'] }}">{{ L.respond }}</a></td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p>{{ L.none }}</p>{% endif %}
+
+  <h2>{{ L.rules }}</h2>
+  {% if can_select %}
+  <form method="post" action="/run/{{ run['run_id'] }}/start" id="selectform">
+    <p>
+      <button type="button" class="secondary" onclick="toggleAll(true)">{{ L.select_all }}</button>
+      <button type="button" class="secondary" onclick="toggleAll(false)">{{ L.clear_all }}</button>
+      {% if workflow_version not in ('6', '7') %}<label class="tip compact" style="display:inline">{{ L.concurrency }}
+        <input type="number" name="d5" value="{{ d5 }}" min="1" style="width:5rem">
+        <span class="tipbody">{{ L.tips.concurrency }}</span></label>{% else %}<input type="hidden" name="d5" value="1">{% endif %}
+      <button data-busy="{{ L.starting }}" data-progress="/run/{{ run['run_id'] }}/startup">{{ L.run_selected }}</button>
+    </p>
+  </form>
+  {% endif %}
+  <table style="table-layout:fixed">
+    <colgroup>
+      {% if can_select %}<col style="width:2.2rem">{% endif %}
+      <col style="width:2.8rem"><col style="width:14rem"><col><col style="width:10rem"><col style="width:17rem">
+    </colgroup>
+    <tr>
+      {% if can_select %}<th><input type="checkbox" onclick="toggleAll(this.checked)"></th>{% endif %}
+      <th>#</th><th>{{ L.rule_id }}</th><th>{{ L.title }}</th><th>{{ L.status }}</th><th>{{ L.candidates }}</th>
+    </tr>
+    {% for r in rules %}
+    {% set srg = r['srg_rule_json'] | fromjson %}
+    {% set cands = candidates | selectattr('rule_id', 'equalto', r['rule_id']) | list %}
+    {% set dot = {'DONE': 'done', 'FAILED': 'failed', 'OPEN': 'active'}.get(r['status'], 'idle') %}
+    {% set rule_label = ('Planning' if r['active_stage'] == 'planning' else 'Generating' if r['active_stage'] else 'OPEN') if r['status'] == 'OPEN' else (r['status'] or '-') %}
+    {% set none_finalized = r['status'] in ('DONE', 'FAILED') and not (cands | selectattr('status', 'equalto', 'FINALIZED') | list) %}
+    {% if r['status'] == 'DONE' and none_finalized %}{% set dot = 'failed' %}{% endif %}
+    {% set failure_reason = (failure_reasons.get(r['rule_id']) if failure_reasons is defined else none) or r['failure_reason'] %}
+    <tr id="rule-{{ r['rule_id'] }}">
+      {% if can_select %}
+      <td><input type="checkbox" name="group_ids" form="selectform" value="{{ r['group_id'] }}" {% if r['selected'] %}checked{% endif %}></td>
+      {% endif %}
+      <td>{{ r['seq'] + 1 }}</td>
+      <td class="nowrap" style="font-size:.74rem">{{ srg.rule_version or srg.group_title }}</td>
+      <td class="tip" tabindex="0">
+        <span class="wrap-text">{{ (srg.title or '') | upper }}</span>
+        <span class="tipbody">
+          <h4>{{ L.rule_id }}</h4><p class="ident">{{ srg.group_title or '-' }}{% if srg.rule_version %} · {{ srg.rule_version }}{% endif %}{% if srg.severity %} · {{ L.severity }} {{ srg.severity }}{% endif %}</p>
+          <h4>{{ L.title }}</h4><p>{{ srg.title or '-' }}</p>
+          <h4>{{ L.discussion }}</h4><p>{{ srg.discussion or '-' }}</p>
+          <h4>{{ L.check_text }}</h4><p>{{ srg.check or '-' }}</p>
+          <h4>{{ L.fix_text }}</h4><p>{{ srg.fix or '-' }}</p>
+        </span>
+      </td>
+      <td class="rule-status-cell">
+        <div class="rule-state-line">
+          <span class="tip compact rule-status-tip" tabindex="0">
+            <span class="dot {{ dot }}"></span>
+            <span class="status {{ r['status'] }}">{{ rule_label }}</span>
+            <span class="tipbody"><span class="ident">{{ srg.rule_version or srg.group_title }} · {{ r['status'] or '-' }}</span>{% if r['status'] == 'FAILED' %}<p>{{ failure_reason or L.no_finalized }}</p>{% elif r['active_stage'] %} · {{ r['active_stage'] | replace('_', ' ') }}{% endif %}</span>
+          </span>
+        {% if not running and not can_select %}
+        <span class="row-actions">
+        <button type="button" class="iconbtn rowaction" data-action="/run/{{ run['run_id'] }}/rule/{{ r['rule_id'] }}/retry"
+                data-confirm="{{ L.confirm.retry_rule }}" title="{{ L.tips.retry_rule }}" aria-label="{{ L.tips.retry_rule }}">{{ icon_retry() }}</button>
+        {% if cands %}
+        <button type="button" class="iconbtn danger rowaction" data-action="/run/{{ run['run_id'] }}/rule/{{ r['rule_id'] }}/delete"
+                data-confirm="{{ L.confirm.delete_rule }}" title="{{ L.tips.delete_rule }}" aria-label="{{ L.tips.delete_rule }}">{{ icon_trash() }}</button>
+        {% endif %}
+        </span>
+        {% endif %}
+        </div>
+      </td>
+      <td class="candidate-cell">
+        {% set active_candidate = cands | selectattr('candidate_id', 'equalto', r['active_candidate']) | list %}
+        {% if r['status'] == 'OPEN' and r['active_candidate'] and r['active_stage'] and not active_candidate %}
+        <div class="candline">
+          <span class="status active-stage">{{ r['active_stage'] | replace('_', ' ') | title }}</span>
+        </div>
+        {% endif %}
+        {% for cand in cands %}
+        <div class="candline">
+          <span class="tip compact cand-summary" tabindex="0">
+            {% if cand['status'] == 'FINALIZED' %}<span class="status FINALIZED wrap-text" style="color:var(--ok)">{{ cand['stig_id'] or 'FINALIZED' }}</span>
+            {% elif cand['status'] == 'FAILED' %}<span class="status FAILED wrap-text" style="color:var(--bad)">FAILED</span>
+            {% elif r['status'] == 'OPEN' and cand['candidate_id'] == r['active_candidate'] and r['active_stage'] %}<span class="status active-stage">{{ r['active_stage'] | replace('_', ' ') | title }}</span>
+            {% else %}<span class="status {{ cand['status'] }} wrap-text">{{ cand['status'] }}</span>{% endif %}
+            <span class="tipbody">{{ srg.rule_version or srg.group_title }} · #{{ cand['ordinal'] }} · {{ cand['status'] }}</span>
+          </span>
+        </div>
+        {% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+</div>

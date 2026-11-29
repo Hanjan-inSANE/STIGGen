@@ -1,0 +1,6 @@
+{# ADM-01: Select XCCDF from the Library path. #}
+<label>{{ L.srg }}</label>
+<select name="srg_file" required>
+  {% for f in files %}<option value="{{ f }}" {% if f == selected %}selected{% endif %}>{{ f }}</option>{% endfor %}
+  {% if not files %}<option value="">{{ L.no_srg }}</option>{% endif %}
+</select>

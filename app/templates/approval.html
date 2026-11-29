@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{# ADM-06: COMMAND approves or denies with optional reason. FINALIZE approves or finalizes field edits, excluding severity/CCI edits and denial. GLB-08: Only these two kinds. #}
+{% block content %}
+<h2>{{ L.command_request if row['kind'] == 'COMMAND' else L.finalize_request }} — {{ row['approval_id'] }}
+  <span class="status {{ row['status'] }}">{{ row['status'] }}</span></h2>
+<p><a href="/run/{{ row['run_id'] }}">← {{ L.back }}</a>
+  {% if row['rule_id'] %} · {{ srg_of.get(row['rule_id'], '-') }}{% if row['candidate_id'] %} · #{{ row['candidate_id'] | cand_no }}{% endif %}{% endif %}</p>
+
+{% if row['kind'] == 'COMMAND' %}
+  <table>
+    <tr><th>{{ L.purpose }}</th><th>{{ L.command }}</th></tr>
+    {% for c in payload.get('commands', []) %}<tr><td>{{ c.purpose }}</td><td><pre>{{ c.text }}</pre></td></tr>{% endfor %}
+  </table>
+  {% if row['status'] == 'PENDING' %}
+  <form method="post" action="/approval/{{ row['approval_id'] }}">
+    <label>{{ L.reason }}</label><input type="text" name="reason">
+    <p><button name="action" value="approve">{{ L.approve }}</button>
+       <button name="action" value="deny" class="danger">{{ L.deny }}</button></p>
+  </form>
+  {% endif %}
+{% else %}
+  {% set f = payload.get('fields', {}) %}
+  {% if payload.get('attachment') %}<h2>{{ L.attachment }}</h2><pre>{{ payload.attachment | tojson(indent=2) }}</pre>{% endif %}
+  {% if row['status'] == 'PENDING' %}
+  <form method="post" action="/approval/{{ row['approval_id'] }}"><button name="action" value="approve">{{ L.approve }}</button></form>
+  <form method="post" action="/approval/{{ row['approval_id'] }}">
+    <label>{{ L.reason }}</label><input type="text" name="reason">
+    <button name="action" value="deny" class="danger">{{ L.deny }}</button>
+  </form>
+  <h2>{{ L.edit }}</h2>
+  <form method="post" action="/approval/{{ row['approval_id'] }}">
+    <label>title</label><input type="text" name="title" value="{{ f.title }}">
+    {% if workflow_version == '5.1' %}<input type="hidden" name="discussion" value="">
+    {% else %}<label>discussion</label><textarea name="discussion" rows="5">{{ f.discussion }}</textarea>{% endif %}
+    <label>check_commands</label>
+    <div id="check-command-list">
+      {% for command in f.check_commands %}<div class="command-editor"><textarea name="check_command" rows="4">{{ command }}</textarea><button type="button" onclick="this.parentElement.remove()">Remove</button></div>{% endfor %}
+    </div>
+    <button type="button" onclick="addCommand('check-command-list', 'check_command')">Add check command</button>
+    <label>finding_statement</label><input type="text" name="finding_statement" value="{{ f.finding_statement }}">
+    <label>fix_commands</label>
+    <div id="fix-command-list">
+      {% for command in f.fix_commands %}<div class="command-editor"><textarea name="fix_command" rows="4">{{ command }}</textarea><button type="button" onclick="this.parentElement.remove()">Remove</button></div>{% endfor %}
+    </div>
+    <button type="button" onclick="addCommand('fix-command-list', 'fix_command')">Add fix command</button>
+    <label>severity</label><input type="text" value="{{ f.severity }}" disabled>
+    <label>CCI</label><input type="text" value="{{ f.cci | join(', ') }}" disabled>
+    <p><button name="action" value="edit">{{ L.edit }}</button></p>
+  </form>
+  <script>
+    function addCommand(listId, fieldName) {
+      const row = document.createElement('div');
+      row.className = 'command-editor';
+      const editor = document.createElement('textarea');
+      editor.name = fieldName;
+      editor.rows = 4;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.onclick = () => row.remove();
+      row.append(editor, remove);
+      document.getElementById(listId).append(row);
+    }
+  </script>
+  {% else %}
+  <p>{{ L.handled }}</p><pre>{{ row['response_json'] }}</pre>
+  {% endif %}
+{% endif %}
+<h2>{{ L.content }}</h2><pre id="payload">{{ pretty }}</pre>
+{% endblock %}

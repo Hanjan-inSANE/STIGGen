@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{# ADM-07: Progress via SSE/polling. ADM-09: Pause/resume with reentered API keys/target secret. ADM-08: Output downloads.
+   ADM-10: Two auto-approval toggles/warning row, rule/candidate regeneration/removal unless RUNNING, run deletion. #}
+{% block content %}
+<style>
+.agent-activity {margin:1.5rem 0;padding:1rem;border:1px solid var(--border, #ccc);border-radius:12px}
+.invocation {padding:.7rem;margin:.4rem 0;border:1px solid var(--border, #ccc);border-radius:8px}
+.invocation summary {cursor:pointer;line-height:1.8}
+.activity-agent {font-weight:700;margin-right:.6rem}
+.activity-state {display:inline-block;margin:0 .6rem;font-size:.85rem}
+.activity-state.active {color:var(--ok);font-weight:700}
+.activity-preview {display:block;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.invocation pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:28rem;overflow:auto}
+.rule-state-line,.candline {display:flex;align-items:center;gap:.3rem;min-width:0;flex-wrap:wrap}
+.rule-status-tip {display:inline-flex;align-items:center;gap:.3rem;min-width:0;cursor:help}
+.rule-state-line .status,.candline .status {display:inline-block;box-sizing:border-box;max-width:100%;white-space:normal;overflow-wrap:anywhere;vertical-align:middle}
+.row-actions {display:inline-flex;align-items:center;gap:.25rem;flex:0 0 auto;margin-left:auto}
+.candidate-cell .candline {margin:.16rem 0}
+.cand-summary {display:inline-flex;align-items:center;min-width:0;flex:1 1 auto}
+.cand-summary>.status {max-width:100%}
+.status.active-stage {background:var(--busy-bg);line-height:1.3}
+.run-progress {display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;margin:1rem 0 .65rem}
+.run-progress .progress-total {color:var(--muted)}
+#run-models {margin-top:.75rem}
+.embedding-db {margin:1rem 0}
+.embedding-meta {margin:.45rem 0 0}
+.embedding-meta>div {display:grid;grid-template-columns:8rem minmax(0,1fr);gap:.75rem;padding:.25rem 0}
+.embedding-meta dt {color:var(--muted)}
+.embedding-meta dd {margin:0;min-width:0;overflow-wrap:anywhere}
+.embedding-meta code {white-space:normal;overflow-wrap:anywhere}
+@media (max-width:650px) {.embedding-meta>div {grid-template-columns:1fr;gap:0}}
+</style>
+<h2>{{ run['product_name'] }} · {{ run['srg_file'] }}</h2>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<div class="run-actions">
+  {% if run['status'] == 'RUNNING' or startup_active %}
+  <form id="pause-form" method="post" action="/run/{{ run['run_id'] }}/pause" style="display:inline"><button class="danger">{{ L.pause }}</button></form>
+  {% endif %}
+  {% for key, flag, text in [('commands', always_approve, L.always_approve), ('decisions', always_finalize, L.always_finalize)] %}
+  <form method="post" action="/run/{{ run['run_id'] }}/automation" style="display:inline">
+    <input type="hidden" name="flag" value="{{ key }}">
+    <input type="hidden" name="enabled" value="{{ 'false' if flag else 'true' }}">
+    <button class="switch {{ 'on' if flag else 'off' }}"><span class="pip"></span>{{ text }}</button>
+  </form>
+  {% endfor %}
+  <a href="/run/{{ run['run_id'] }}/download/xccdf"><button type="button" class="secondary">{{ L.download_xccdf }}</button></a>
+  {% if workflow_version in ('6', '7') %}<a href="/run/{{ run['run_id'] }}/download/fix_data.json"><button type="button" class="secondary">Download fix_data JSON</button></a><a href="/run/{{ run['run_id'] }}/download/fix_data.sh"><button type="button" class="secondary">Download Fix script</button></a>{% endif %}
+  <a href="/run/{{ run['run_id'] }}/download/export.md"><button type="button" class="secondary">{{ L.download_md }}</button></a>
+  <a href="/run/{{ run['run_id'] }}/download/export.json"><button type="button" class="secondary">{{ L.download_json }}</button></a>
+  {% if run['status'] != 'RUNNING' %}
+  <form method="post" action="/run/{{ run['run_id'] }}/delete" style="display:inline" onsubmit="return confirm({{ L.confirm.delete_run | tojson }});">
+    <button class="danger">{{ L.delete_run }}</button>
+  </form>
+  {% endif %}
+</div>
+<p id="startup-progress" class="startup" role="status" aria-live="polite" {% if not startup_active %}hidden{% endif %}>{{ L.starting if startup_active else '' }}</p>
+{% if always_approve or always_finalize %}
+<p class="error">{{ L.auto_warning }}: {% if always_approve %}{{ L.auto_cmd }}{% endif %}{% if always_approve and always_finalize %}, {% endif %}{% if always_finalize %}{{ L.auto_fin }}{% endif %}</p>
+{% endif %}
+
+{% if incidents %}
+<fieldset class="halt">
+  <legend>{{ L.halted }}</legend>
+  <table>
+    <tr><th>{{ L.time }}</th><th>{{ L.kind }}</th><th>{{ L.component }}</th><th>{{ L.where }}</th><th>{{ L.message }}</th></tr>
+    {% for i in incidents %}
+    <tr>
+      <td class="nowrap">{{ i['ts'][:19] | replace('T', ' ') }}</td>
+      <td>{{ L.kinds.get(i['kind'], i['kind']) }}</td>
+      <td>{{ i['component'] }}</td>
+      <td class="nowrap">{{ srg_of.get(i['rule_id'], '-') if i['rule_id'] else '-' }}{% if i['candidate_id'] %} · #{{ i['candidate_id'] | cand_no }}{% endif %}</td>
+      <td>{{ i['message'] }}{% if i['detail'] %}<details><summary>{{ L.details }}</summary><pre>{{ i['detail'] }}</pre></details>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</fieldset>
+{% endif %}
+
+{% if run['status'] is none and needs_secrets %}
+{# ADM-09 (revision 31): Admin restarted without secrets; collect them before starting, submitting together with rule selection below. #}
+<fieldset>
+  <legend>{{ L.credentials }}</legend>
+  <div class="row">
+    {% for a in ['generator', 'verifier', 'skill_manager'] %}
+    <div><label>{{ a }} · {{ L.api_key }}{% if a in missing_api_keys %} · {{ L.required }}{% endif %}</label><input type="password" name="{{ a }}_api_key" form="selectform" autocomplete="off" {% if a in missing_api_keys %}required{% endif %}></div>
+    {% endfor %}
+  </div>
+  <label>{{ 'SSH private-key path' if workflow_version in ('6', '7') else L.secret }}{% if missing_target_secret %} · {{ L.required }}{% endif %}</label><input type="{{ 'text' if workflow_version in ('6', '7') else 'password' }}" name="target_secret" form="selectform" autocomplete="off" {% if missing_target_secret %}required{% endif %}>
+  {% if workflow_version in ('6', '7') %}<label>Sudo password{% if missing_sudo_secret %} · {{ L.required }}{% endif %}</label><input type="password" name="target_sudo_secret" form="selectform" autocomplete="off" {% if missing_sudo_secret %}required{% endif %}>{% endif %}
+</fieldset>
+{% endif %}
+
+{% if run['status'] == 'PAUSED' or (run['status'] == 'COMPLETED' and has_queued) %}
+<fieldset>
+  <legend>{{ L.resume }}</legend>
+  <form method="post" action="/run/{{ run['run_id'] }}/resume">
+    <div class="row">
+      {% for a in ['generator', 'verifier', 'skill_manager'] %}
+      <div><label>{{ a }} · {{ L.api_key }}{% if a in missing_api_keys %} · {{ L.required }}{% endif %}</label><input type="password" name="{{ a }}_api_key" autocomplete="off" {% if a in missing_api_keys %}required{% endif %}></div>
+      {% endfor %}
+    </div>
+    <label>{{ 'SSH private-key path' if workflow_version in ('6', '7') else L.secret }}{% if missing_target_secret %} · {{ L.required }}{% endif %}</label><input type="{{ 'text' if workflow_version in ('6', '7') else 'password' }}" name="target_secret" autocomplete="off" {% if missing_target_secret %}required{% endif %}>
+    {% if workflow_version in ('6', '7') %}<label>Sudo password{% if missing_sudo_secret %} · {{ L.required }}{% endif %}</label><input type="password" name="target_sudo_secret" autocomplete="off" {% if missing_sudo_secret %}required{% endif %}>{% endif %}
+    <p><button data-busy="{{ L.resuming }}" data-progress="/run/{{ run['run_id'] }}/startup">{{ L.resume }}</button></p>
+  </form>
+</fieldset>
+{% endif %}
+
+<p id="refresh-error" class="error" role="alert" hidden></p>
+<div id="fragment-holder">{% include "_dashboard_body.html" %}</div>
+
+{% if past_incidents %}
+<details>
+  <summary>{{ L.past_incidents }} · {{ past_incidents | length }}</summary>
+  <table>
+    <tr><th>{{ L.time }}</th><th>{{ L.kind }}</th><th>{{ L.component }}</th><th>{{ L.where }}</th><th>{{ L.message }}</th></tr>
+    {% for i in past_incidents %}
+    <tr><td class="nowrap">{{ i['ts'][:19] | replace('T', ' ') }}</td><td>{{ L.kinds.get(i['kind'], i['kind']) }}</td><td>{{ i['component'] }}</td>
+        <td class="nowrap">{{ srg_of.get(i['rule_id'], '-') if i['rule_id'] else '-' }}{% if i['candidate_id'] %} · #{{ i['candidate_id'] | cand_no }}{% endif %}</td><td>{{ i['message'] }}</td></tr>
+    {% endfor %}
+  </table>
+</details>
+{% endif %}
+
+<script>
+const runId = {{ run['run_id'] | tojson }};
+const initialRunStatus = {{ (run['status'] or '') | tojson }};
+const startupProgress = document.getElementById('startup-progress');
+if (startupProgress && !startupProgress.hidden) {
+  const pollStartupProgress = async () => {
+    try {
+      const progress = await fetchJson('/run/' + runId + '/startup');
+      startupProgress.hidden = !progress.active;
+      startupProgress.textContent = progress.active ? progress.text : '';
+      if (!progress.active) clearInterval(startupTimer);
+    } catch {
+      // Keep the last visible progress while the next poll retries.
+    }
+  };
+  const startupTimer = setInterval(pollStartupProgress, 2000);
+  pollStartupProgress();
+}
+document.getElementById('pause-form')?.addEventListener('submit', (event) => {
+  event.currentTarget.querySelector('button').textContent = {{ (L.pause ~ '…') | tojson }};
+});
+let holdUntil = 0;  // Do not refresh immediately after row actions or while starting.
+let selectionSeq = 0;  // ADM-03: Increment per selection change; discard tables requested before that change.
+
+async function refresh() {
+  if (Date.now() < holdUntil) return;
+  const seq = selectionSeq;
+  try {
+    const res = await fetch(`/run/${runId}/fragment${location.search}`);
+    if (!res.ok) throw new Error(`Dashboard refresh failed: HTTP ${res.status}`);
+    const html = await res.text();
+    if (Date.now() < holdUntil || seq !== selectionSeq) return;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const dash = doc.getElementById('dash');
+    if (!dash) throw new Error('Dashboard refresh returned an invalid response');
+    if (dash.dataset.runStatus !== initialRunStatus) { location.reload(); return; }
+    const expanded = [...document.querySelectorAll('.agent-activity details[open][id]')].map(el => el.id);
+    document.getElementById('fragment-holder').innerHTML = html;
+    expanded.forEach(id => { const el = document.getElementById(id); if (el) el.open = true; });
+    document.getElementById('refresh-error').hidden = true;
+  } catch (err) {
+    const error = document.getElementById('refresh-error');
+    error.textContent = String(err);
+    error.hidden = false;
+  }
+}
+
+// ADM-03 (revision 31): Persist each selection change so rerendered tables preserve the server-side selection.
+let saving = Promise.resolve();
+function saveSelection() {
+  selectionSeq += 1;
+  const form = document.getElementById('selectform');
+  if (!form) return;
+  const body = new FormData(form);
+  saving = saving.then(async () => {
+    const j = await fetchJson(`/run/${runId}/selection`, {method: 'POST', body});
+    if (!j.ok) alert(j.message);
+  }).catch(err => alert(err)).finally(() => { selectionSeq += 1; });
+}
+function toggleAll(checked) {
+  document.querySelectorAll('input[name=group_ids]').forEach(cb => cb.checked = checked);
+  saveSelection();
+}
+document.getElementById('fragment-holder').addEventListener('change', (e) => {
+  if (e.target.name === 'group_ids' || e.target.name === 'd5') saveSelection();
+});
+
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button.rowaction');
+  if (!btn) return;
+  e.preventDefault();
+  if (btn.dataset.confirm && !window.confirm(btn.dataset.confirm)) return;
+  btn.disabled = true;
+  try {
+    const j = await fetchJson(btn.dataset.action, {method: 'POST'});
+    if (!j.ok) { btn.disabled = false; alert(j.message); return; }
+    holdUntil = 0;
+    location.reload();
+  } catch (err) { btn.disabled = false; alert(err); }
+});
+
+const es = new EventSource(`/run/${runId}/events`);
+es.onmessage = (e) => {
+  refresh();
+  try { const j = JSON.parse(e.data); if (['completed', 'paused', 'halted', 'incident'].includes(j.event)) location.reload(); } catch {}
+};
+setInterval(refresh, 5000);  // Backup polling for SSE.
+// ADM-07 (revision 31): Startup may take time for tool launch/indexing; show the stage beside the button.
+document.addEventListener('submit', (e) => {
+  const btn = e.target.querySelector('button[data-busy]');
+  if (!btn) return;
+  if (typeof holdUntil !== 'undefined') holdUntil = Date.now() + 24 * 3600 * 1000;
+  setTimeout(() => { btn.disabled = true; }, 0);
+  btn.textContent = btn.dataset.busy;
+  const out = document.createElement('span');
+  out.className = 'startup';
+  btn.after(out);
+  const poll = async () => {
+    try {
+      const j = await fetchJson(btn.dataset.progress);
+      if (j.active) out.textContent = j.text;
+    } catch {}
+  };
+  setTimeout(poll, 500);
+  setInterval(poll, 2000);
+});
+</script>
+{% endblock %}

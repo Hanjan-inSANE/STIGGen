@@ -1,0 +1,262 @@
+{% extends "base.html" %}
+{# ADM-01: Run settings. GLB-03: Snapshot reminder. GLB-10: Display language. ADM-10(a): Model list/connection/Dev. Artifacts checks. Explanations appear only in tooltips. #}
+{% block langswitch %}<span class="langswitch"><a href="/?lang=en" {% if lang == 'en' %}class="on"{% endif %}>English</a> · <a href="/?lang=ko" {% if lang == 'ko' %}class="on"{% endif %}>한국어</a></span>{% endblock %}
+{% block content %}
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+<h2>{{ L.new_run }}</h2>
+<p class="error">{{ L.snapshot }}</p>
+<form method="post" action="/run" id="runform">
+  <fieldset>
+    <legend>{{ L.basic }}</legend>
+    <label>{{ L.product }}</label>
+    <input type="text" name="product_name" required placeholder="&lt;product&gt;" value="{{ V.get('product_name', '') }}">
+    <input type="hidden" name="language" value="{{ lang }}">
+    <div class="hintlist">
+      <label class="tip compact">
+        <input type="checkbox" name="always_approve" value="true" {% if V.get('always_approve') %}checked{% endif %}>
+        <span>{{ L.always_approve }}</span>
+        <span class="tipbody">{{ L.tips.always_approve }}</span>
+      </label>
+      <label class="tip compact">
+        <input type="checkbox" name="always_finalize" value="true" {% if V.get('always_finalize') %}checked{% endif %}>
+        <span>{{ L.always_finalize }}</span>
+        <span class="tipbody">{{ L.tips.always_finalize }}</span>
+      </label>
+      <label class="tip compact">
+        <input type="checkbox" name="select_rules" value="true" {% if V.get('select_rules') %}checked{% endif %}>
+        <span>{{ L.select_rules }}</span>
+        <span class="tipbody">{{ L.tips.select_rules }}</span>
+      </label>
+      {% if workflow_version not in ('6', '7') %}<label class="tip compact" style="align-items:flex-start">
+        <span style="flex:0 0 auto">{{ L.concurrency }}</span>
+        <input type="number" name="d5" value="{{ V.get('d5', defaults.d5_concurrent_rules) }}" min="1" style="width:5rem">
+        <span class="tipbody">{{ L.tips.concurrency }}</span>
+      </label>{% else %}<input type="hidden" name="d5" value="1">{% endif %}
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ L.input_assets }}</legend>
+    <label>{{ L.library }}</label>
+    <input type="text" name="library_path" value="{{ V.get('library_path', defaults.library_path) }}" required hx-get="/library" hx-target="#srg-select" hx-trigger="load, change"
+           hx-vals="js:{path: document.querySelector('[name=library_path]').value, lang: '{{ lang }}', selected: {{ V.get('srg_file', '') | tojson | forceescape }}}">
+    <div id="srg-select"><label>{{ L.srg }}</label><select name="srg_file" required><option value="">-</option></select></div>
+    <label class="tip compact" tabindex="0">{{ L.artifacts }}<span class="tipbody">{{ L.tips.embedding_db }}</span></label>
+    <input type="text" name="dev_artifacts_path" value="{{ V.get('dev_artifacts_path', '') }}">
+    {% if workflow_version in ('6', '7') %}
+    <label>Existing embedding DB path</label><input type="text" name="embedding_db_path" value="{{ V.get('embedding_db_path', '') }}" required>
+    <label>Existing embedding DB name</label><input type="text" name="embedding_db_name" value="{{ V.get('embedding_db_name', '') }}" required>
+    <div class="checkline"><button type="button" class="secondary" onclick="check('embedding_db')">{{ L.check }}</button><span id="chk-embedding_db"></span></div>
+    {% endif %}
+    <div class="checkline">
+      <button type="button" class="secondary" onclick="check('artifacts')">{{ L.check }}</button>
+      <span id="chk-artifacts"></span>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ L.llm }}</legend>
+    <div class="row">
+      {% for a in agents %}
+      <div>
+        <label><b>{{ a }}</b> · {{ L.provider }}</label>
+        <select name="{{ a }}_provider" required><option value="">-</option>{% for p in providers %}<option {% if V.get(a ~ '_provider') == p %}selected{% endif %}>{{ p }}</option>{% endfor %}</select>
+        <label>{{ L.api_key }}</label><input type="password" name="{{ a }}_api_key" autocomplete="off" value="{{ V.get(a ~ '_api_key', '') }}">
+        <label>{{ L.base_url }}</label><input type="text" name="{{ a }}_base_url" value="{{ V.get(a ~ '_base_url', '') }}">
+        <label>{{ L.model }}</label>
+        <span id="{{ a }}_model_slot"><input type="text" name="{{ a }}_model" required value="{{ V.get(a ~ '_model', '') }}"></span>
+        <div class="checkline">
+          <button type="button" class="secondary" onclick="loadModels('{{ a }}')">{{ L.load_models }}</button>
+          <span id="models-{{ a }}"></span>
+        </div>
+        <div class="checkline">
+          <button type="button" class="secondary" onclick="check('llm_{{ a }}')">{{ L.check_connection }}</button>
+          <span id="chk-llm_{{ a }}"></span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ L.search_models }}</legend>
+    <div class="row">
+      {% for k, v in defaults.search_models.items() %}
+      <div><label>{{ B[k] }}</label><input type="text" name="search_{{ k }}" value="{{ V.get('search_' ~ k, v) }}"></div>
+      {% endfor %}
+    </div>
+    <div class="checkline">
+      <button type="button" class="secondary" onclick="check('search_models')">{{ L.check }}</button>
+      <span id="chk-search_models"></span>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ L.tools }}</legend>
+    <div class="row">
+      {% for t, p in ports.items() %}
+      <div><label>{{ B[t] }}</label><input type="number" name="port_{{ t }}" value="{{ V.get('port_' ~ t, p) }}"></div>
+      {% endfor %}
+    </div>
+    <div class="checkline">
+      <button type="button" class="secondary" onclick="check('ports')">{{ L.check }}</button>
+      <span id="chk-ports"></span>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>{{ L.target }}</legend>
+    <div class="row">
+      <div><label>{{ L.host }}</label><input type="text" name="target_host" value="{{ V.get('target_host', '') }}"></div>
+      <div><label>{{ L.port }}</label><input type="number" name="target_port" value="{{ V.get('target_port', 22) }}"></div>
+      <div><label>{{ L.user }}</label><input type="text" name="target_user" value="{{ V.get('target_user', '') }}"></div>
+    </div>
+    <label>{% if workflow_version in ('6', '7') %}SSH private-key path{% else %}{{ L.secret }}{% endif %} · {{ L.required }}</label><input type="text" name="target_secret" autocomplete="off" required value="{{ V.get('target_secret', '') }}">
+    {% if workflow_version in ('6', '7') %}
+    <label>Sudo password{% if workflow_version == '6' %} · {{ L.required }}{% endif %}</label><input type="password" name="target_sudo_secret" autocomplete="off" {% if workflow_version == '6' %}required{% endif %}>
+    <label>VMware vmrun.exe path</label><input type="text" name="vmrun_path" value="{{ V.get('vmrun_path', '') }}" required>
+    <label>VMX path</label><input type="text" name="vmx_path" value="{{ V.get('vmx_path', '') }}" required>
+    <label>Immutable baseline snapshot name</label><input type="text" name="baseline_snapshot" value="{{ V.get('baseline_snapshot', 'noncompliant') }}" required>
+    <label>Reconnect wait (seconds)</label><input type="number" name="reconnect_wait_s" min="300" value="{{ V.get('reconnect_wait_s', 300) }}">
+    <label>Reconnect interval (seconds)</label><input type="number" name="reconnect_interval_s" min="1" value="{{ V.get('reconnect_interval_s', 10) }}">
+    {% endif %}
+    <div class="checkline">
+      <button type="button" class="secondary" onclick="check('target')">{{ L.check_connection }}</button>
+      <span id="chk-target"></span>
+    </div>
+  </fieldset>
+
+  <fieldset class="limits">
+    <legend>{{ L.budgets }}</legend>
+    {% for title, prefix, keys, values in [(L.sec_d6, 'd6', defaults.d6.keys() | list, defaults.d6), (L.sec_d7, 'd7', defaults.d7.keys() | list, defaults.d7),
+                                         (L.sec_time, 'd8', D8_TIME, defaults.d8)] %}
+    <h3>{{ title }}</h3>
+    <div class="grid">
+      {% for k in keys %}
+      {% if workflow_version not in ('6', '7') or k != 'target_state_rewrite' %}
+      <div class="item">
+        <label for="{{ prefix }}_{{ k }}" title="{{ B[k] }}">{% if workflow_version in ('6', '7') and k in ('check_rewrite', 'fix_rewrite') %}{{ 'Check rewrites' if k == 'check_rewrite' else 'Fix rewrites' }}{% else %}{{ B[k] }}{% endif %}</label>
+        <input type="number" step="any" id="{{ prefix }}_{{ k }}" name="{{ prefix }}_{{ k }}" value="{{ V.get(prefix ~ '_' ~ k, values[k]) }}">
+        <span class="unit">{{ U[UNITS[k]] }}</span>
+      </div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </fieldset>
+
+  <button type="submit" data-busy="{{ L.starting }}" data-progress="/startup?lang={{ lang }}">{{ L.start }}</button>
+</form>
+
+<h2>{{ L.runs }}</h2>
+<table>
+  <tr><th>ID</th><th>{{ L.product }}</th><th>{{ L.srg }}</th><th>{{ L.status }}</th><th>{{ L.total_rules }}</th><th></th><th></th></tr>
+  {% for r in runs %}
+  <tr class="runrow">
+    <td>{{ r['run_id'] }}</td><td>{{ r['product_name'] }}</td><td>{{ r['srg_file'] }}</td>
+    <td><span class="status {{ r['status'] }}">{{ r['status'] or '-' }}</span></td>
+    <td>{{ r['total_rules'] }}</td>
+    <td><a href="/run/{{ r['run_id'] }}">{{ L.dashboard }}</a></td>
+    <td>
+      {% if r['status'] != 'RUNNING' %}
+      <button type="button" class="danger rundelete" data-action="/run/{{ r['run_id'] }}/delete" data-confirm="{{ L.confirm.delete_run }}">{{ L.delete }}</button>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  <tr id="norows" {% if runs %}hidden{% endif %}><td colspan="7">{{ L.none }}</td></tr>
+</table>
+
+<script>
+async function loadModels(agent) {
+  const status = document.getElementById('models-' + agent);
+  const form = document.getElementById('runform');
+  const data = new FormData();
+  data.set('provider', form.querySelector(`[name=${agent}_provider]`).value);
+  data.set('api_key', form.querySelector(`[name=${agent}_api_key]`).value);
+  data.set('base_url', form.querySelector(`[name=${agent}_base_url]`).value);
+  status.textContent = '…';
+  try {
+    const j = await fetchJson('/models', {method: 'POST', body: data});
+    if (!j.ok) { status.textContent = '❌ ' + j.detail; return; }
+    const slot = document.getElementById(agent + '_model_slot');
+    const current = slot.querySelector(`[name=${agent}_model]`).value;
+    const sel = document.createElement('select');
+    sel.name = agent + '_model';
+    sel.required = true;
+    for (const m of j.models) {
+      const o = document.createElement('option');
+      o.value = m; o.textContent = m;
+      if (m === current) o.selected = true;
+      sel.appendChild(o);
+    }
+    slot.replaceChildren(sel);
+    status.textContent = '✅ ' + j.models.length;
+  } catch (e) { status.textContent = '❌ ' + e; }
+}
+
+async function check(kind) {
+  const el = document.getElementById('chk-' + kind);
+  el.textContent = '…';
+  const data = new FormData(document.getElementById('runform'));
+  data.set('kind', kind);
+  try {
+    const j = await fetchJson('/check/connection', {method: 'POST', body: data});
+    el.textContent = (j.ok ? '✅ ' : '❌ ') + j.detail;
+  } catch (e) { el.textContent = '❌ ' + e; }
+}
+
+// Without htmx (offline), load the Library list directly.
+window.addEventListener('DOMContentLoaded', async () => {
+  if (window.htmx) return;
+  const input = document.querySelector('[name=library_path]');
+  const load = async () => {
+    const res = await fetch('/library?lang={{ lang }}&selected=' + encodeURIComponent({{ V.get('srg_file', '') | tojson }}) + '&path=' + encodeURIComponent(input.value));
+    document.getElementById('srg-select').innerHTML = await res.text();
+  };
+  input.addEventListener('change', load); load();
+});
+// Revision 31: Reload settings only after successful run creation, preserving entered values otherwise.
+// Run deletion removes only that row.
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button.rundelete');
+  if (!btn) return;
+  if (!window.confirm(btn.dataset.confirm)) return;
+  btn.disabled = true;
+  try {
+    const j = await fetchJson(btn.dataset.action, {method: 'POST'});
+    if (!j.ok) { btn.disabled = false; alert(j.message); return; }
+    btn.closest('tr').remove();
+    if (!document.querySelector('tr.runrow')) document.getElementById('norows').hidden = false;
+  } catch (err) { btn.disabled = false; alert(err); }
+});
+// Language switching submits entered values to render another language without persisting them.
+document.querySelectorAll('.langswitch a').forEach(a => a.addEventListener('click', (e) => {
+  e.preventDefault();
+  const form = document.getElementById('runform');
+  form.noValidate = true;
+  form.action = a.getAttribute('href');
+  form.submit();
+}));
+// ADM-07 (revision 31): Startup may take time for tool launch/indexing; show the stage beside the button.
+document.addEventListener('submit', (e) => {
+  const btn = e.target.querySelector('button[data-busy]');
+  if (!btn) return;
+  if (typeof holdUntil !== 'undefined') holdUntil = Date.now() + 24 * 3600 * 1000;
+  setTimeout(() => { btn.disabled = true; }, 0);
+  btn.textContent = btn.dataset.busy;
+  const out = document.createElement('span');
+  out.className = 'startup';
+  btn.after(out);
+  const poll = async () => {
+    try {
+      const j = await fetchJson(btn.dataset.progress);
+      if (j.active) out.textContent = j.text;
+    } catch {}
+  };
+  setTimeout(poll, 500);
+  setInterval(poll, 2000);
+});
+</script>
+{% endblock %}
